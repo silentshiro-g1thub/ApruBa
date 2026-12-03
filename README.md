@@ -1,40 +1,65 @@
-# QCU Room Availability & Request System: PostgreSQL 16+ / Supabase Backend (Audited)
+<div align="center">
 
-Professors **cannot reserve rooms**. They submit a **Room Request**, and an authorised Department Head, Dean, or Campus Admin decides. Official classes come only from the Registrar/MIS master schedule and always outrank requests. Double-booking is prevented by the database itself.
+# ApruBa
 
+**Is the room free? Who can approve it?**
+
+Quezon City University · Room Availability & Request System
+
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-19345A?style=for-the-badge&logo=postgresql&logoColor=white)
+![CCS Hackathon](https://img.shields.io/badge/CCS-Hackathon-B32646?style=for-the-badge)
+![MIT License](https://img.shields.io/badge/License-MIT-D6A849?style=for-the-badge)
+
+[Demo](#demo) · [Approvals](#approvals) · [Database design](#database-design) · [API](#api) · [Edge cases](#edge-cases) · [Setup checklist](#setup-checklist)
+
+</div>
+
+---
+
+Two professors need the same lab at 10 AM. Both see an opening. Both submit a request. What happens if two department heads click **Approve** at the same moment?
+
+**Only one booking can stand.** ApruBa routes requests to the right decision-maker and lets PostgreSQL enforce the final result. Professors can request space, official classes take priority over requests, and maintenance can close a room to everyone.
+
+| Campus coverage in the supplied building data | Approval policy | Test coverage in the draft |
+| --- | --- | --- |
+| 41 rooms across 7 floors of the New Academic Building | 48 hours before escalation · 15 minutes to check in | 99 assertions · 14 building checks · 1 concurrency scenario |
+
+## Demo
+
+Use PostgreSQL 16 and Bash from the repository root. Choose a **disposable test database** because the runner builds a fresh database.
+
+```bash
+./run_all.sh qcu_rooms_test && tests/30_race.sh qcu_rooms_test
 ```
-01_schema.sql                      enums, tables, CHECKs, partial EXCLUDE USING GIST, B-tree/GIN/GiST indexes,
-                                   internal trust token table (_internal_guard), qcu_floor_label()
-02_logic.sql                       guard + audit + cascade triggers, registrar sync, request workflow,
-                                   approve_room_request, reassign_room_request, maintenance, housekeeping, escalation
-03_availability.sql                get_qcu_room_statuses(...) (now includes capacity_verified & batched closures)
-04_security_and_jobs.sql           qcu_app / qcu_registrar roles, grants, default privileges, optional pg_cron job
-supabase/migration.sql             Supabase production layer: auth.users linking, auth.uid()-bound public.* RPCs,
-                                   RLS on every table, zero-impersonation grants
-data/01_new_academic_building.sql  REAL room list: New Academic Building (41 rooms, 7 floors). Safe to re-run.
-tests/10_seed_qcu.sql              sample San Bartolome / Batasan data, AY 2026–2027 1st sem timetable
-tests/20_edge_cases.sql            127 assertions covering all 11 edge cases + security/concurrency regressions
-tests/30_race.sh                   two heads approve competing requests at the same moment
-tests/40_new_academic_building.sql 20 checks on the real building data + service-room reassignment guards
-run_all.sh                         builds a fresh DB and runs everything
-AUDIT_REPORT.md                    full security, concurrency, correctness, performance & Supabase audit report
+
+**What to watch for**
+
+1. Two pending requests can share a time slot. Neither holds the room.
+2. The race script attempts both approvals concurrently. At most one overlapping booking can become active.
+3. Compare that with adjacent bookings. A class ending at 10 AM leaves the room available for a booking starting exactly at 10 AM.
+
+## Approvals
+
+```mermaid
+flowchart TD
+  A[Professor submits request] --> B[Pending review]
+  B --> C{Decision}
+  C -->|Reject| D[Rejected]
+  C -->|Approve| E{Slot still available?}
+  E -->|No| F[Conflict]
+  E -->|Yes| G[Approved]
+  G -->|Checks in| H[Checked in]
+  G -->|Misses grace period| I[No-show]
 ```
 
-Run locally (Linux / macOS / WSL): `./run_all.sh qcu_rooms_test && tests/30_race.sh qcu_rooms_test`
+| **Situation** | **Who decides** |
+| --- | --- |
+| Ordinary request | Head of the room's **managing department** (e.g. CS owns its labs). If the room has none, the head of the requester's department. |
+| Requester is that department's head | **Dean** of the college, so a head never approves their own request |
+| AVR, gym, special events (outside 06:00–21:00), requests by deans or campus admins | **Campus Admin** of the room's campus |
+| No decision within 48 h | Escalates to the next level, and the escalation is logged |
 
-## Key Security & Architecture Changes (Post-Audit)
-
-See `AUDIT_REPORT.md` for the full findings table and benchmark details. Highlights of what was fixed:
-
-- **Unforgeable internal trigger context (`qcu._internal_guard`)**: Callers can no longer spoof `SET LOCAL qcu.context = 'REGISTRAR_SYNC' | 'FACILITIES' | 'REASSIGN' | 'HOUSEKEEPING'` to bypass table triggers. Every `SECURITY DEFINER` function also uses `SET search_path = qcu, pg_temp` and resets session actor/context settings on exit.
-- **Reassignment hardening (`reassign_room_request`)**: Now enforces `is_requestable = true` (blocking reassignment into service rooms like Clinic/Library/Office), re-evaluates destination room routing (blocking Dept Heads from reassigning into AVRs, other departments' labs, or other campuses), enforces campus closures, rejects past slots, and releases stale no-shows before claiming the room.
-- **Authorization-before-mutation (`approve_room_request`, `reject_room_request`)**: Authority (`qcu_can_approve`) and active user status are verified *before* mutating state (`release_stale_bookings` / `EXPIRED`) or returning status details.
-- **Concurrency & `READ COMMITTED` race fixes**: Strict global lock hierarchy (`registrar_sync` → `user` → `room` in ascending UUID order → row locks). `trg_room_retired`, `apply_campus_closure`, `submit_room_request`, `reject_room_request`, `cancel_room_request`, and `check_in_reservation` now acquire room advisory locks, eliminating lost updates under `READ COMMITTED` and quota races. Background sweeps in `run_housekeeping()` use `FOR UPDATE SKIP LOCKED`.
-- **Registrar role & sync fixes**: Made `apply_campus_closure`, `trg_exception_changed`, and `trg_schedule_changed` `SECURITY DEFINER` so `qcu_registrar` can declare/revoke holidays and suspensions without permission errors. Moved approved-request displacement inside `sync_class_sessions`'s `BEGIN...EXCEPTION` block so a failed class import never falsely displaces an approved request. Added `import_issues_open_uq` (`NULLS NOT DISTINCT`) to prevent duplicate issue rows on re-sync, plus a composite `(room_id, campus_id)` FK on `recurring_class_schedules`.
-- **Escalation & lifecycle fixes**: Added `escalated_at` so a Dept Head's own request (which starts at `DEAN`) escalates to `CAMPUS_ADMIN` after 48 h instead of 96 h. Cancelling an un-checked-in `APPROVED` booking past grace records `NO_SHOW` (not `COMPLETED`). Housekeeping now completes finished `OFFICIAL_CLASS` sessions and expires stale `NEEDS_REASSIGNMENT` requests.
-- **Timezone & performance**: Changed `qcu_within_hours`, `qcu_slot`, and `qcu_day_range` from `IMMUTABLE` to `STABLE`; added partial B-tree indexes (`active_room_start_idx`, `active_end_idx`, `pending_escalation_idx`, `schedules_window_idx`); batched campus closure lookups once per campus in `get_qcu_room_statuses`; skipped non-matching dates and unchanged rows in `sync_class_sessions`.
-- **Supabase production readiness (`supabase/migration.sql`)**: Links `qcu.users.auth_user_id → auth.users(id)` with verified-email auto-linking, enables RLS on all 14 `qcu.*` tables, revokes direct `qcu.*` write functions from `anon`/`authenticated`, and exposes `auth.uid()`-bound RPCs in `public.*` with no caller-supplied actor UUID.
-- **NAB data (`data/01_new_academic_building.sql`)**: Uses atomic `ON CONFLICT ... DO UPDATE`, preserves verified capacities and populated equipment on re-run, uses `qcu_floor_label()`, and triggers `trg_room_retired` if a room flips to `is_requestable = false`.
+Higher roles can decide lower-level requests within their scope. A Dean's scope is their college, and a Campus Admin's is their campus.
 
 ## Database design
 
