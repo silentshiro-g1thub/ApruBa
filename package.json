@@ -1,0 +1,9 @@
+{
+  "name": "qcu-room-availability",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  }
+}

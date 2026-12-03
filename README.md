@@ -1,6 +1,24 @@
-# QCU Room Availability & Request System: PostgreSQL 16+ / Supabase Backend (Audited)
+# QCU Room Availability & Request System
 
 Professors **cannot reserve rooms**. They submit a **Room Request**, and an authorised Department Head, Dean, or Campus Admin decides. Official classes come only from the Registrar/MIS master schedule and always outrank requests. Double-booking is prevented by the database itself.
+
+## Run ApruBa?
+
+Run `npm run dev` and open `http://127.0.0.1:3000`. The frontend has no package dependencies. Without Supabase settings it starts in demo mode. Use any fictional name and ID, and choose Student, Professor, Guard, or Head. Demo requests and room updates are saved in the current browser. Sign out from **Profile** to change roles, and reuse the same ID to return to a professor's requests.
+
+### Connect Supabase
+
+1. In the Supabase database, enable `btree_gist` in the `extensions` schema. On a fresh database, run `01_schema.sql`, `02_logic.sql`, and `03_availability.sql` in order. Apply `supabase/migration.sql` and then `supabase/frontend.sql`. Load `data/01_new_academic_building.sql` or your campus inventory.
+2. Provision each user in `qcu.users` and in Supabase Auth with email/password. Set `auth_user_id` to the corresponding Auth user ID. The existing trigger also links a verified Auth account created after its matching QCU profile. The frontend gets its role from the linked profile. Use `STUDENT`, `PROFESSOR`, `FACILITIES` (Guard), or `DEPT_HEAD` (Head). Deans and Campus Admins also use the Requests Hub.
+3. Start the frontend with the project URL and a Supabase **publishable** key. In PowerShell:
+
+   ```powershell
+   $env:SUPABASE_URL = 'https://your-project.supabase.co'
+   $env:SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_...'
+   npm run dev
+   ```
+
+The live directory comes from the database inventory. Floor maps use schematic room layouts because the database has no architectural coordinates. Guard observations apply to current availability for one hour. They are campus-scoped, and official bookings, closures, and maintenance take priority. Scheduled requests and approvals use the existing Supabase RPCs and PostgreSQL booking rules. The `qcu` schema can stay outside the exposed PostgREST schemas.
 
 ```
 01_schema.sql                      enums, tables, CHECKs, partial EXCLUDE USING GIST, B-tree/GIN/GiST indexes,
@@ -11,6 +29,7 @@ Professors **cannot reserve rooms**. They submit a **Room Request**, and an auth
 04_security_and_jobs.sql           qcu_app / qcu_registrar roles, grants, default privileges, optional pg_cron job
 supabase/migration.sql             Supabase production layer: auth.users linking, auth.uid()-bound public.* RPCs,
                                    RLS on every table, zero-impersonation grants
+supabase/frontend.sql              Student role, campus directory, guard observations, and request history RPCs
 data/01_new_academic_building.sql  REAL room list: New Academic Building (41 rooms, 7 floors). Safe to re-run.
 tests/10_seed_qcu.sql              sample San Bartolome / Batasan data, AY 2026–2027 1st sem timetable
 tests/20_edge_cases.sql            127 assertions covering all 11 edge cases + security/concurrency regressions
