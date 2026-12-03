@@ -12,7 +12,7 @@
 -- Approved bookings past the no-show grace without a check-in are treated as released immediately,
 -- even before the housekeeping job marks them NO_SHOW.
 -- =====================================================================================
-set search_path = qcu, public;
+set search_path = qcu, extensions, public;
 
 create function get_qcu_room_statuses(
   query_start        timestamptz,
@@ -48,8 +48,9 @@ returns table (
   next_start            timestamptz,
   next_end              timestamptz,
   pending_request_count int,
-  can_request           boolean)
-language plpgsql stable security definer set search_path = qcu, public as $$
+  can_request           boolean,
+  capacity_verified     boolean)
+language plpgsql stable security definer set search_path = qcu, pg_temp as $$
 #variable_conflict use_column
 declare
   v_now   timestamptz := qcu.qcu_now();
@@ -67,11 +68,11 @@ begin
   return query
   with cand as (
     select r.id, r.campus_id, c.code as campus, bd.name as building, r.room_code, r.display_name, r.floor, r.floor_label,
-           r.room_type, r.capacity,
+           r.room_type, r.capacity, r.capacity_verified,
            r.equipment, r.operational_status, r.is_requestable
       from qcu.rooms r
-      join qcu.buildings bd on bd.id = r.building_id and bd.deleted_at is null
-      join qcu.campuses  c  on c.id  = r.campus_id   and c.deleted_at is null
+      join qcu.buildings bd on bd.id = r.building_id and bd.deleted_at is null and bd.is_active
+      join qcu.campuses  c  on c.id  = r.campus_id   and c.deleted_at is null  and c.is_active
      where r.deleted_at is null
        and r.operational_status <> 'DECOMMISSIONED'
        and (get_qcu_room_statuses.campus_id   is null or r.campus_id   = get_qcu_room_statuses.campus_id)
@@ -82,14 +83,22 @@ begin
        and (room_type_filter is null or r.room_type = room_type_filter)
        and (floor_filter is null or r.floor = floor_filter)
        and (include_non_requestable or r.is_requestable)          -- offices, clinic, library hidden by default
+  ),
+  -- Evaluate campus closures once per campus (<= 3 campuses) rather than once per room (500+ rooms).
+  campus_closures as (
+    select dc.campus_id, qcu.qcu_closure_for(dc.campus_id, v_win) as e
+      from (select distinct cand.campus_id from cand) dc
   )
-  select cand.id, cand.campus, cand.building, cand.room_code, cand.display_name, cand.floor, cand.floor_label, cand.room_type, cand.capacity, cand.equipment,
+  select cand.id, cand.campus, cand.building, cand.room_code, cand.display_name, cand.floor, cand.floor_label,
+         cand.room_type, cand.capacity, cand.equipment,
          st.status, st.reason,
          cur.source, cur.title, cur.section, cur.professor, lower(cur.time_slot), upper(cur.time_slot),
          nxt.title, nxt.professor, lower(nxt.time_slot), upper(nxt.time_slot),
          pend.n,
-         (st.status = 'AVAILABLE' and cand.is_requestable and cand.operational_status = 'ACTIVE')
+         (st.status = 'AVAILABLE' and cand.is_requestable and cand.operational_status = 'ACTIVE'),
+         cand.capacity_verified
     from cand
+    left join campus_closures cl on cl.campus_id = cand.campus_id
     -- what holds the room during the window (maintenance first, then whatever is under way, then earliest)
     left join lateral (
       select b.source, b.title, b.section, b.time_slot, b.status, u.full_name as professor,
@@ -99,20 +108,23 @@ begin
        where b.room_id = cand.id
          and b.time_slot && v_win
          and b.status in ('APPROVED','CHECKED_IN','SCHEDULED')                 -- uses the exclusion GIST index
-         and (b.status <> 'APPROVED' or b.checked_in_at is not null or lower(b.time_slot) + v_grace > v_now)
+         and (b.status <> 'APPROVED' or b.checked_in_at is not null
+              or (upper(b.time_slot) > v_now and lower(b.time_slot) + v_grace > v_now))
        order by (b.source = 'MAINTENANCE') desc,
                 (b.time_slot @> v_now and (b.source = 'OFFICIAL_CLASS' or b.status = 'CHECKED_IN')) desc,
                 lower(b.time_slot)
        limit 1) cur on true
-    -- next thing on this room's calendar after the window
+    -- next thing on this room's calendar after the window (uses active_room_start_idx B-tree seek)
     left join lateral (
       select b.title, b.time_slot, u.full_name as professor
         from qcu.room_bookings_and_requests b
         join qcu.users u on u.id = b.requester_id
        where b.room_id = cand.id
          and b.status in ('APPROVED','CHECKED_IN','SCHEDULED')
-         and b.time_slot && tstzrange(query_end, query_end + interval '14 days', '[)')
          and lower(b.time_slot) >= query_end
+         and lower(b.time_slot) <  query_end + interval '14 days'
+         and (b.status <> 'APPROVED' or b.checked_in_at is not null
+              or (upper(b.time_slot) > v_now and lower(b.time_slot) + v_grace > v_now))
        order by lower(b.time_slot)
        limit 1) nxt on true
     -- interest that does not block: live pending requests
@@ -121,7 +133,6 @@ begin
         from qcu.room_bookings_and_requests p
        where p.room_id = cand.id and p.status = 'PENDING'
          and p.time_slot && v_win and lower(p.time_slot) > v_now) pend on true
-    left join lateral (select qcu.qcu_closure_for(cand.campus_id, v_win) as e) cl on true
     cross join lateral (
       select case
                when cand.operational_status = 'UNDER_MAINTENANCE' or cur.source = 'MAINTENANCE' then 'MAINTENANCE'

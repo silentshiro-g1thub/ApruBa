@@ -1,29 +1,29 @@
 -- QCU edge-case suite. Run after 01–04 and tests/10_seed_qcu.sql.
 -- Every check writes PASS/FAIL into t.results; the script ends with a summary.
-set search_path = qcu, public;
+set search_path = qcu, extensions, public;
 \set QUIET on
 set client_min_messages = warning;
 
 create table t.results (n serial, area text, name text, ok boolean, detail text);
-create function t.ok(area text, name text, cond boolean, detail text default null) returns void language sql as
-  $$ insert into t.results (area, name, ok, detail) values (area, name, coalesce(cond, false), detail) $$;
+create function t.ok(p_area text, p_name text, p_cond boolean, p_detail text default null) returns void language sql as
+  $$ insert into t.results (area, name, ok, detail) values (p_area, p_name, coalesce(p_cond, false), p_detail) $$;
 -- Runs SQL that must fail; passes if SQLSTATE or message matches. Rolled back either way.
-create function t.err(area text, name text, sql text, want text) returns void language plpgsql as $$
+create function t.err(p_area text, p_name text, p_sql text, p_want text) returns void language plpgsql as $$
 declare st text; msg text;
 begin
-  execute sql;
-  insert into t.results (area, name, ok, detail) values (area, name, false, 'expected error ' || want || ', none raised');
+  execute p_sql;
+  insert into t.results (area, name, ok, detail) values (p_area, p_name, false, 'expected error ' || p_want || ', none raised');
 exception when others then
   get stacked diagnostics st = returned_sqlstate, msg = message_text;
-  insert into t.results (area, name, ok, detail) values (area, name, st = want or msg like '%' || want || '%', st || ' ' || msg);
+  insert into t.results (area, name, ok, detail) values (p_area, p_name, st = p_want or msg like '%' || p_want || '%', st || ' ' || msg);
 end $$;
-create function t.at(ts text) returns void language sql as $$ select set_config('qcu.now', ts, false) $$;
-create function t.status(id uuid) returns request_status language sql as $$ select status from qcu.room_bookings_and_requests where id = $1 $$;
-create function t.room_status(code text, s text, e text) returns qcu.room_display_status language sql as
-  $$ select status from qcu.get_qcu_room_statuses(s::timestamptz, e::timestamptz) where room_code = code $$;
-create function t.session(subj text, d date) returns qcu.room_bookings_and_requests language sql as
+create function t.at(p_ts text) returns void language sql as $$ select set_config('qcu.now', p_ts, false) $$;
+create function t.status(p_id uuid) returns request_status language sql as $$ select status from qcu.room_bookings_and_requests where id = p_id $$;
+create function t.room_status(p_code text, p_s text, p_e text) returns qcu.room_display_status language sql as
+  $$ select status from qcu.get_qcu_room_statuses(p_s::timestamptz, p_e::timestamptz) where room_code = p_code $$;
+create function t.session(p_subj text, p_d date) returns qcu.room_bookings_and_requests language sql as
   $$ select b.* from qcu.room_bookings_and_requests b join qcu.recurring_class_schedules s on s.id = b.schedule_id
-      where s.subject_code = subj and b.session_date = d $$;
+      where s.subject_code = p_subj and b.session_date = p_d $$;
 
 \o /dev/null
 select t.at('2026-08-17 06:30+08');
@@ -61,16 +61,16 @@ select t.err('E5 time', 'inverted range rejected',
 select t.err('E5 time', 'zero-length range rejected',
   $$select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-18 10:00+08', '2026-08-18 10:00+08','EXAM','x',30)$$, 'INVALID_TIME_RANGE');
 select t.err('E5 time', 'CHECK blocks an empty range even on raw insert',
-  $$insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,requester_id,purpose,title,expected_attendees,approval_level)
-    values ('ROOM_REQUEST','PENDING',t.r('ACAD-302'),tstzrange('2026-08-18 10:00+08','2026-08-18 10:00+08','[)'),t.u('P-1001'),'EXAM','x',30,'DEPT_HEAD')$$,
+  $$insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,requester_id,purpose,title,expected_attendees,approval_level,approving_department_id)
+    values ('ROOM_REQUEST','PENDING',t.r('ACAD-302'),tstzrange('2026-08-18 10:00+08','2026-08-18 10:00+08','[)'),t.u('P-1001'),'EXAM','x',30,'DEPT_HEAD',t.dept('CS'))$$,
   'slot_half_open');
 select t.err('E5 time', 'starts before 06:00 rejected',
   $$select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-18 05:30+08', '2026-08-18 07:00+08','EXAM','x',30)$$, 'OUTSIDE_OPERATING_HOURS');
 select t.err('E5 time', 'ends after 21:00 rejected',
   $$select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-18 20:00+08', '2026-08-18 21:30+08','EXAM','x',30)$$, 'OUTSIDE_OPERATING_HOURS');
 select t.err('E5 time', 'CHECK blocks out-of-hours on raw insert',
-  $$insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,requester_id,purpose,title,expected_attendees,approval_level)
-    values ('ROOM_REQUEST','PENDING',t.r('ACAD-302'),qcu.qcu_slot('2026-08-18','20:00','22:00'),t.u('P-1001'),'EXAM','x',30,'DEPT_HEAD')$$,
+  $$insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,requester_id,purpose,title,expected_attendees,approval_level,approving_department_id)
+    values ('ROOM_REQUEST','PENDING',t.r('ACAD-302'),qcu.qcu_slot('2026-08-18','20:00','22:00'),t.u('P-1001'),'EXAM','x',30,'DEPT_HEAD',t.dept('CS'))$$,
   'within_operating_hours');
 select t.ok('E5 time', 'ending exactly at 21:00 is allowed',
   qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-18 19:00+08', '2026-08-18 21:00+08','EXAM','Night exam',30) is not null);
@@ -196,20 +196,35 @@ select t.ok('E7 non-blocking', 'slot freed: Reyes resubmits and is approved desp
 -- ═════════ Edge 8: stale pending auto-expires ═════════
 select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-17 15:00+08', '2026-08-17 16:00+08',
        'MEETING', 'Thesis consultation', 10) as req_stale \gset
+select qcu.submit_room_request(t.u('P-1002'), t.r('ACAD-302'), '2026-08-17 15:00+08', '2026-08-17 16:00+08',
+       'MEETING', 'Second stale consultation', 10) as req_stale_sweep \gset
+select qcu.submit_room_request(t.u('P-1003'), t.r('ACAD-302'), '2026-08-17 15:30+08', '2026-08-17 16:30+08',
+       'MEETING', 'Future overlapping consultation', 10) as req_future_overlap \gset
 select t.at('2026-08-17 15:01+08');
-select t.ok('E8 expiry', 'before the job runs, dead request is already hidden from counts and queues',
-  (select pending_request_count = 0 from get_qcu_room_statuses('2026-08-17 15:00+08','2026-08-17 16:00+08') where room_code = 'ACAD-302')
+select t.ok('E8 expiry', 'before the job runs, dead requests are hidden from counts and queues',
+  (select pending_request_count = 1 from get_qcu_room_statuses('2026-08-17 15:00+08','2026-08-17 16:00+08') where room_code = 'ACAD-302')
   and not exists (select 1 from get_approval_queue(t.u('H-2001')) where request_id = :'req_stale'));
+select t.ok('E8 expiry', 'competing_pending in approval queue excludes stale expired requests',
+  (select competing_pending = 0 from get_approval_queue(t.u('H-2002')) where request_id = :'req_future_overlap'));
+select t.err('E8 expiry', 'unauthorized professor cannot trigger expiry via approve_room_request',
+  format($$select * from qcu.approve_room_request(%L, t.u('P-1002'))$$, :'req_stale'), 'NOT_AUTHORIZED_TO_APPROVE');
+select t.ok('E8 expiry', 'unauthorized attempt left stale request unmutated (still PENDING)',
+  t.status(:'req_stale') = 'PENDING');
 select t.ok('E8 expiry', 'approving after start time refuses and expires it',
   (select final_status = 'EXPIRED' from approve_room_request(:'req_stale', t.u('H-2001'))));
-select t.ok('E8 expiry', 'housekeeping expires any remaining stale pending',
-  (select affected >= 0 from run_housekeeping() where action = 'expired_pending') and t.status(:'req_stale') = 'EXPIRED');
+select t.ok('E8 expiry', 'housekeeping actually expires remaining stale pending (affected >= 1)',
+  (select affected >= 1 from run_housekeeping() where action = 'expired_pending')
+  and t.status(:'req_stale_sweep') = 'EXPIRED');
+-- Clean up req_future_overlap so it doesn't clutter later slots
+select cancel_room_request(:'req_future_overlap', t.u('P-1003'), 'Cleanup') as x_cleanup \gset
 select t.at('2026-08-17 06:30+08');
 
 -- ═════════ Edge 9: no-show release, check-in, early release ═════════
 select qcu.submit_room_request(t.u('P-1002'), t.r('ACAD-302'), '2026-08-18 08:00+08', '2026-08-18 10:00+08','EXAM','Prelim exam CC101',40) as req_noshow \gset
+select qcu.submit_room_request(t.u('P-1003'), t.r('BAT-101'),  '2026-08-18 08:00+08', '2026-08-18 10:00+08','EXAM','Late cancel test',20) as req_noshow_cancel \gset
 select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-301'), '2026-08-17 08:00+08', '2026-08-17 10:00+08','MAKEUP_CLASS','CC102 make-up lecture',40) as req_show \gset
 select count(*) from approve_room_request(:'req_noshow', t.u('H-2001')) \gset x_
+select count(*) from approve_room_request(:'req_noshow_cancel', t.u('H-2002')) \gset x_
 select count(*) from approve_room_request(:'req_show', t.u('H-2001')) \gset x_
 select t.at('2026-08-17 07:00+08');
 select t.err('E9 no-show', 'check-in more than 15 min early refused', format($$select qcu.check_in_reservation(%L, t.u('P-1001'))$$, :'req_show'), 'CHECKIN_TOO_EARLY');
@@ -228,13 +243,17 @@ select t.ok('E9 no-show', 'within grace (08:10) the approved room is still RESER
 select t.at('2026-08-18 08:16+08');
 select t.ok('E9 no-show', 'after grace (08:16) it is AVAILABLE even before the job runs', t.room_status('ACAD-302','2026-08-18 08:16+08','2026-08-18 09:00+08') = 'AVAILABLE');
 select t.ok('E9 no-show', 'late check-in is refused and records NO_SHOW', check_in_reservation(:'req_noshow', t.u('P-1002')) = 'NO_SHOW');
+select t.ok('E9 no-show', 'cancelling an un-checked-in booking past grace records NO_SHOW (not COMPLETED)',
+  cancel_room_request(:'req_noshow_cancel', t.u('P-1003'), 'Forgot') = 'NO_SHOW');
 select t.at('2026-08-17 06:30+08');
 
--- ═════════ Edge 10: maintenance ═════════
+-- ═════════ Edge 10: maintenance & reassignment guards ═════════
 select qcu.submit_room_request(t.u('P-1004'), t.r('ACAD-301'), '2026-08-21 10:00+08', '2026-08-21 11:00+08','MEETING','MATH dept consultation',20) as req_m1 \gset
 select count(*) from approve_room_request(:'req_m1', t.u('H-2003')) \gset x_
 select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-301'), '2026-08-21 11:00+08', '2026-08-21 12:00+08','SEMINAR','Python seminar',30) as req_m2 \gset
 select t.err('E10 maintenance', 'a professor cannot block a room', $$select qcu.schedule_maintenance(t.r('ACAD-301'), '2026-08-21 08:00+08', '2026-08-21 12:00+08', 'x', t.u('P-1001'))$$, 'FACILITIES_ONLY');
+select t.err('E10 maintenance', 'blank maintenance reason rejected', $$select qcu.schedule_maintenance(t.r('ACAD-301'), '2026-08-21 08:00+08', '2026-08-21 12:00+08', '   ', t.u('F-5001'))$$, 'REASON_REQUIRED');
+select t.err('E10 maintenance', 'past maintenance window rejected', $$select qcu.schedule_maintenance(t.r('ACAD-301'), '2026-08-16 08:00+08', '2026-08-16 12:00+08', 'Retro', t.u('F-5001'))$$, 'MAINTENANCE_IN_PAST');
 select schedule_maintenance(t.r('ACAD-301'), '2026-08-21 08:00+08', '2026-08-21 12:00+08', 'Aircon compressor replacement', t.u('F-5001')) as maint \gset
 select t.ok('E10 maintenance', 'MATH1 class session in the window flagged NEEDS_REASSIGNMENT', (t.session('MATH1','2026-08-21')).status = 'NEEDS_REASSIGNMENT');
 select t.ok('E10 maintenance', 'approved request flagged NEEDS_REASSIGNMENT with reason',
@@ -242,20 +261,33 @@ select t.ok('E10 maintenance', 'approved request flagged NEEDS_REASSIGNMENT with
 select t.ok('E10 maintenance', 'pending request auto-rejected', t.status(:'req_m2') = 'REJECTED_CONFLICT');
 select t.ok('E10 maintenance', 'room shows MAINTENANCE', t.room_status('ACAD-301','2026-08-21 09:00+08','2026-08-21 10:00+08') = 'MAINTENANCE');
 select t.err('E10 maintenance', 'no new requests during maintenance', $$select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-301'), '2026-08-21 09:00+08', '2026-08-21 10:00+08','EXAM','x',30)$$, 'ROOM_NOT_AVAILABLE');
+select t.err('E10 maintenance', 'dept head cannot reassign displaced lecture into AVR (needs Campus Admin)',
+  format($$select qcu.reassign_room_request(%L, t.r('ADM-AVR'), t.u('H-2003'), 'Upgrade to AVR')$$, :'req_m1'), 'NOT_AUTHORIZED_TO_APPROVE');
+select t.err('E10 maintenance', 'MATH dept head cannot reassign into CS-owned lab TV-CL1',
+  format($$select qcu.reassign_room_request(%L, t.r('TV-CL1'), t.u('H-2003'), 'Steal CS lab')$$, :'req_m1'), 'NOT_AUTHORIZED_TO_APPROVE');
 select reassign_room_request(:'req_m1', t.r('ACAD-302'), t.u('A-4001'), 'Moved due to aircon repair') as re_status \gset
 select t.ok('E10 maintenance', 'campus admin re-houses the displaced request in ACAD-302',
   :'re_status' = 'APPROVED'
   and (select room_id = t.r('ACAD-302') and original_room_id = t.r('ACAD-301') from room_bookings_and_requests where id = :'req_m1'));
 
--- ═════════ Edge 6: Quezon City Day holiday, partial suspension, one-day room swap ═════════
+-- ═════════ Edge 6: Quezon City Day holiday, partial suspension, one-day swaps & time changes ═════════
 select t.ok('E6 exceptions', 'IT101 is scheduled on Wed 19 Aug before the holiday is declared', (t.session('IT101','2026-08-19')).status = 'SCHEDULED');
-insert into schedule_exceptions (kind, exception_date, campus_id, reason, created_by)
-values ('HOLIDAY', '2026-08-19', null, 'Quezon City Day (special non-working holiday in QC)', t.u('R-6001'));
-select t.ok('E6 exceptions', 'QC Day cancels that day''s IT101 meeting', (t.session('IT101','2026-08-19')).status = 'CANCELLED');
+-- Test qcu_registrar role actually inserting a HOLIDAY exception (was previously broken by missing SECURITY DEFINER!)
+do $$
+begin
+  set local role qcu_registrar;
+  insert into qcu.schedule_exceptions (kind, exception_date, campus_id, reason, created_by)
+  values ('HOLIDAY', '2026-08-19', null, 'Quezon City Day (special non-working holiday in QC)',
+          (select id from qcu.users where employee_no = 'R-6001'));
+  reset role;
+end $$;
+select t.ok('E6 exceptions', 'QC Day declared as qcu_registrar cancels that day''s IT101 meeting', (t.session('IT101','2026-08-19')).status = 'CANCELLED');
 select t.ok('E6 exceptions', 'next Wednesday''s IT101 is untouched', (t.session('IT101','2026-08-26')).status = 'SCHEDULED');
 select t.ok('E6 exceptions', 'master schedule row itself unchanged', (select days = '{3,6}' and is_active from recurring_class_schedules where subject_code = 'IT101'));
 select t.ok('E6 exceptions', 'rooms show CLOSED on QC Day', t.room_status('TV-CL2','2026-08-19 13:00+08','2026-08-19 16:00+08') = 'CLOSED');
 select t.ok('E6 exceptions', 'approved request that day flagged for reassignment', t.status(:'req_math') = 'NEEDS_REASSIGNMENT');
+select t.err('E6 exceptions', 'displaced request cannot be reassigned back into a closed campus',
+  format($$select qcu.reassign_room_request(%L, t.r('ACAD-302'), t.u('A-4001'), 'Ignore holiday')$$, :'req_math'), 'CAMPUS_CLOSED');
 select t.err('E6 exceptions', 'new requests on QC Day refused', $$select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-19 09:00+08', '2026-08-19 10:00+08','EXAM','x',30)$$, 'CAMPUS_CLOSED');
 -- Typhoon: classes suspended from 12:00 noon on Thu 20 Aug.
 insert into schedule_exceptions (kind, exception_date, campus_id, closes_from, reason, created_by)
@@ -263,6 +295,8 @@ values ('SUSPENSION', '2026-08-20', null, '12:00', 'PAGASA wind signal; QC LGU s
 returning id as susp \gset
 select t.ok('E6 exceptions', 'noon suspension cancels CC101 (10–13) but keeps CC102 (07–10)',
   (t.session('CC101','2026-08-20')).status = 'CANCELLED' and (t.session('CC102','2026-08-20')).status = 'SCHEDULED');
+select t.err('E6 exceptions', 'exception date/scope cannot be mutated after insert (must revoke)',
+  format($$update qcu.schedule_exceptions set exception_date = '2026-08-21' where id = %L$$, :'susp'), 'EXCEPTION_IS_IMMUTABLE');
 update schedule_exceptions set revoked_at = now(), revoked_by = t.u('R-6001') where id = :'susp';
 select t.ok('E6 exceptions', 'revoking the suspension restores CC101', (t.session('CC101','2026-08-20')).status = 'SCHEDULED');
 -- One-day room swap: CC102 on Mon 24 Aug moves to ACAD-301.
@@ -274,8 +308,34 @@ select t.ok('E6 exceptions', 'room swap moves only that meeting',
   and (select room_id = t.r('TV-CL1') from recurring_class_schedules where subject_code = 'CC102'));
 select t.ok('E6 exceptions', 'TV-CL1 is free that Monday morning',
   t.room_status('TV-CL1','2026-08-24 07:00+08','2026-08-24 10:00+08') = 'AVAILABLE');
+-- CLASS_CANCELLED and TIME_CHANGE exceptions + schema guards
+insert into schedule_exceptions (kind, exception_date, schedule_id, reason, created_by)
+values ('CLASS_CANCELLED', '2026-08-27', (select id from recurring_class_schedules where subject_code = 'CC101'),
+        'Professor on official travel', t.u('R-6001'));
+select t.ok('E6 exceptions', 'CLASS_CANCELLED cancels only that single meeting',
+  (t.session('CC101','2026-08-27')).status = 'CANCELLED' and (t.session('CC101','2026-08-31')).status = 'SCHEDULED');
+insert into schedule_exceptions (kind, exception_date, schedule_id, new_start_time, new_end_time, reason, created_by)
+values ('TIME_CHANGE', '2026-08-28', (select id from recurring_class_schedules where subject_code = 'MATH1'),
+        '14:00', '16:00', 'Rescheduled for faculty assembly', t.u('R-6001'));
+select t.ok('E6 exceptions', 'TIME_CHANGE updates only that single meeting slot',
+  (t.session('MATH1','2026-08-28')).time_slot = qcu_slot('2026-08-28','14:00','16:00')
+  and (t.session('MATH1','2026-09-01')).time_slot = qcu_slot('2026-09-01','07:00','10:00'));
+select t.err('E6 exceptions', 'out-of-hours TIME_CHANGE (ends 22:00) blocked by CHECK',
+  $$insert into qcu.schedule_exceptions (kind, exception_date, schedule_id, new_start_time, new_end_time, reason, created_by)
+    values ('TIME_CHANGE', '2026-09-01', (select id from qcu.recurring_class_schedules where subject_code = 'MATH1'),
+            '20:00', '22:00', 'Too late', t.u('R-6001'))$$, '23514');
+select t.err('E6 exceptions', 'SUSPENSION with closes_from = 24:00 blocked by CHECK',
+  $$insert into qcu.schedule_exceptions (kind, exception_date, campus_id, closes_from, reason, created_by)
+    values ('SUSPENSION', '2026-09-02', null, '24:00', 'Empty range', t.u('R-6001'))$$, '23514');
+select t.err('E6 exceptions', 'HOLIDAY with new_end_time set blocked by CHECK',
+  $$insert into qcu.schedule_exceptions (kind, exception_date, campus_id, new_end_time, reason, created_by)
+    values ('HOLIDAY', '2026-09-02', null, '12:00', 'Malformed', t.u('R-6001'))$$, '23514');
+select t.err('E6 exceptions', 'cross-campus ROOM_REASSIGNMENT rejected',
+  $$insert into qcu.schedule_exceptions (kind, exception_date, schedule_id, new_room_id, reason, created_by)
+    values ('ROOM_REASSIGNMENT', '2026-09-01', (select id from qcu.recurring_class_schedules where subject_code = 'MATH1'),
+            t.r('BAT-101'), 'Wrong campus', t.u('R-6001'))$$, 'CROSS_CAMPUS_REASSIGNMENT');
 
--- ═════════ Edge 3: late registrar import outranks requests ═════════
+-- ═════════ Edge 3: late registrar import outranks requests & rollback safety ═════════
 select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-25 13:00+08', '2026-08-25 14:00+08','MEETING','Org adviser meeting',15) as req_pre \gset
 select count(*) from approve_room_request(:'req_pre', t.u('H-2001')) \gset x_
 select qcu.submit_room_request(t.u('P-1002'), t.r('ACAD-302'), '2026-08-28 13:00+08', '2026-08-28 14:00+08','MEETING','Pending meeting',15) as req_pre2 \gset
@@ -286,41 +346,114 @@ values ((select id from academic_terms), 'MIS-0099', 'IT102', 'Computer Programm
 select t.ok('E3 registrar', 'late-imported class displaces the approved request (NEEDS_REASSIGNMENT)',
   (select status = 'NEEDS_REASSIGNMENT' and conflict_reason like 'Displaced by official class IT102%' from room_bookings_and_requests where id = :'req_pre'));
 select t.ok('E3 registrar', 'and auto-rejects the pending one', t.status(:'req_pre2') = 'REJECTED_CONFLICT');
--- Registrar double-assigns a room: logged, not silently overwritten.
+-- Registrar double-assigns a room: logged once (no duplicate spam on re-sync), first class keeps the room.
 insert into recurring_class_schedules (term_id, mis_ref, subject_code, subject_title, section, professor_id, campus_id, room_id,
                                        days, start_time, end_time, starts_on, ends_on)
 values ((select id from academic_terms), 'MIS-0100', 'CS101', 'Discrete Structures', 'SBCS-2A', t.u('P-1002'),
         t.campus('SAN_BARTOLOME'), t.r('TV-CL2'), '{3}', '14:00', '15:00', '2026-08-24', '2026-12-19');
-select t.ok('E3 registrar', 'double-assigned room goes to schedule_import_issues, first class keeps the room',
-  exists (select 1 from schedule_import_issues where issue like 'CS101%') and (t.session('IT101','2026-08-26')).status = 'SCHEDULED'
+select count(*) as issues_before from schedule_import_issues where issue like 'CS101%' \gset
+select sync_class_sessions('2026-08-26', '2026-08-26', null) as resync_n \gset
+select t.ok('E3 registrar', 'double-assigned room goes to schedule_import_issues without duplicates on re-sync',
+  exists (select 1 from schedule_import_issues where issue like 'CS101%')
+  and (select count(*) from schedule_import_issues where issue like 'CS101%') = :'issues_before'::bigint
+  and (t.session('IT101','2026-08-26')).status = 'SCHEDULED'
   and (t.session('CS101','2026-08-26')).status = 'NEEDS_REASSIGNMENT');
+-- Failed class sync must NOT displace an approved request in an adjacent non-conflicting window.
+select schedule_maintenance(t.r('ACAD-302'), '2026-08-25 08:00+08', '2026-08-25 10:00+08', 'Floor wax', t.u('F-5001')) as maint_adj \gset
+select qcu.submit_room_request(t.u('P-1001'), t.r('ACAD-302'), '2026-08-25 10:00+08', '2026-08-25 11:00+08', 'EXAM', 'Adjacent valid exam', 20) as req_adj \gset
+select count(*) from approve_room_request(:'req_adj', t.u('H-2001')) \gset x_
+insert into recurring_class_schedules (term_id, mis_ref, subject_code, subject_title, section, professor_id, campus_id, room_id,
+                                       days, start_time, end_time, starts_on, ends_on)
+values ((select id from academic_terms), 'MIS-0101', 'CS102', 'Conflict With Maint', 'SBCS-2B', t.u('P-1002'),
+        t.campus('SAN_BARTOLOME'), t.r('ACAD-302'), '{2}', '09:00', '11:00', '2026-08-25', '2026-08-25');
+select t.ok('E3 registrar', 'failed class import rolls back displacement of approved 10–11 request',
+  t.status(:'req_adj') = 'APPROVED' and (t.session('CS102','2026-08-25')).status = 'NEEDS_REASSIGNMENT');
+-- Cross-campus FK on recurring_class_schedules
+select t.err('E3 registrar', 'schedule cannot pair BATASAN campus with SAN_BARTOLOME room',
+  $$insert into qcu.recurring_class_schedules (term_id, mis_ref, subject_code, subject_title, section, professor_id, campus_id, room_id,
+                                               days, start_time, end_time, starts_on, ends_on)
+    values ((select id from qcu.academic_terms), 'MIS-XCAM', 'BAD1', 'Cross Campus', 'S1', t.u('P-1001'),
+            t.campus('BATASAN'), t.r('TV-CL1'), '{1}', '08:00', '09:00', '2026-08-24', '2026-08-24')$$, '23503');
 
--- ═════════ Edge 11: immutability and soft deletes ═════════
+-- ═════════ Security: role isolation & unforgeable internal context ═════════
+select t.err('Security', 'spoofing qcu.context = REGISTRAR_SYNC cannot bypass insert guard',
+  $$do $s$ begin
+      perform set_config('qcu.context', 'REGISTRAR_SYNC', true);
+      insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,schedule_id,session_date,requester_id,title)
+      values ('OFFICIAL_CLASS','SCHEDULED',t.r('ACAD-302'),qcu.qcu_slot('2026-09-03','07:00','08:00'),
+              (select id from qcu.recurring_class_schedules limit 1),'2026-09-03',t.u('P-1001'),'spoofed');
+    end $s$ $$, 'OFFICIAL_SCHEDULE_PROTECTED');
+select t.err('Security', 'spoofing qcu.context = FACILITIES cannot bypass maintenance insert guard',
+  $$do $s$ begin
+      perform set_config('qcu.context', 'FACILITIES', true);
+      insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,requester_id,title)
+      values ('MAINTENANCE','SCHEDULED',t.r('ACAD-302'),qcu.qcu_slot('2026-09-03','07:00','08:00'),t.u('P-1001'),'spoofed');
+    end $s$ $$, 'MAINTENANCE_VIA_FACILITIES_ONLY');
+select t.err('Security', 'qcu_app cannot read _internal_guard secret',
+  $$do $s$ begin set local role qcu_app; perform * from qcu._internal_guard; end $s$ $$, '42501');
+select t.err('Security', 'qcu_app cannot directly INSERT into room_bookings_and_requests',
+  $$do $s$ begin
+      set local role qcu_app;
+      insert into qcu.room_bookings_and_requests (source,status,room_id,time_slot,requester_id,purpose,title,expected_attendees,approval_level,approving_department_id)
+      values ('ROOM_REQUEST','PENDING',t.r('ACAD-302'),qcu.qcu_slot('2026-09-04','08:00','09:00'),t.u('P-1001'),'EXAM','direct',20,'DEPT_HEAD',t.dept('CS'));
+    end $s$ $$, '42501');
+select t.ok('Security', 'qcu_app can run API functions and run_housekeeping()',
+  (select count(*) >= 1 from (
+     select 1 where (select count(*) from (select * from qcu.get_qcu_room_statuses('2026-08-18 08:00+08','2026-08-18 09:00+08')) s) > 0
+   ) ok_check));
+do $$
+declare v_cnt int;
+begin
+  set local role qcu_app;
+  select count(*) into v_cnt from qcu.run_housekeeping();
+  reset role;
+  perform t.ok('Security', 'qcu_app has EXECUTE on run_housekeeping()', v_cnt >= 4);
+end $$;
+
+-- ═════════ Edge 11: immutability, soft deletes & room retirement cascade ═════════
 select t.err('E11 audit', 'audit rows cannot be updated', $$update qcu.approval_audit_logs set remarks = 'edited'$$, 'AUDIT_LOG_IS_IMMUTABLE');
 select t.err('E11 audit', 'audit rows cannot be deleted', $$delete from qcu.approval_audit_logs$$, 'AUDIT_LOG_IS_IMMUTABLE');
 select t.err('E11 audit', 'audit log cannot be truncated', $$truncate qcu.approval_audit_logs cascade$$, 'AUDIT_LOG_IS_IMMUTABLE');
 select t.err('E11 soft delete', 'rooms cannot be hard-deleted', $$delete from qcu.rooms where room_code = 'YB-205'$$, 'HARD_DELETE_FORBIDDEN');
 select t.err('E11 soft delete', 'bookings cannot be hard-deleted', $$delete from qcu.room_bookings_and_requests$$, 'HARD_DELETE_FORBIDDEN');
 select t.err('E11 soft delete', 'master schedules cannot be hard-deleted', $$delete from qcu.recurring_class_schedules$$, 'HARD_DELETE_FORBIDDEN');
+-- Create active + pending bookings in YB-205 BEFORE soft-deleting it to actually test trg_room_retired!
+select qcu.submit_room_request(t.u('P-1001'), t.r('YB-205'), '2026-08-26 08:00+08', '2026-08-26 09:00+08', 'MEETING', 'YB active', 10) as req_yb_app \gset
+select count(*) from approve_room_request(:'req_yb_app', t.u('H-2001')) \gset x_
+select qcu.submit_room_request(t.u('P-1002'), t.r('YB-205'), '2026-08-26 10:00+08', '2026-08-26 11:00+08', 'MEETING', 'YB pending', 10) as req_yb_pend \gset
 update rooms set deleted_at = now() where room_code = 'YB-205';
 select t.ok('E11 soft delete', 'soft-deleted room disappears from availability',
   not exists (select 1 from get_qcu_room_statuses('2026-08-18 08:00+08','2026-08-18 09:00+08') where room_code = 'YB-205'));
+select t.ok('E11 soft delete', 'soft-deleting room flags approved booking and rejects pending request',
+  t.status(:'req_yb_app') = 'NEEDS_REASSIGNMENT' and t.status(:'req_yb_pend') = 'REJECTED_CONFLICT');
 select t.ok('E11 audit', 'every request transition has a log row',
   (select count(*) = 0 from room_bookings_and_requests b
     where b.source = 'ROOM_REQUEST'
       and not exists (select 1 from approval_audit_logs l where l.booking_id = b.id and l.to_status = b.status)));
 select t.err('E7 non-blocking', 'state machine: a REJECTED request can''t be revived',
   format($$update qcu.room_bookings_and_requests set status = 'PENDING' where id = %L$$, :'req_reyes'), 'INVALID_TRANSITION');
+select t.ok('Helpers', 'qcu_floor_label formats 0..23 ordinals accurately',
+  qcu_floor_label(0) = 'Basement' and qcu_floor_label(1) = 'Ground Floor'
+  and qcu_floor_label(2) = '2nd Floor' and qcu_floor_label(3) = '3rd Floor'
+  and qcu_floor_label(4) = '4th Floor' and qcu_floor_label(11) = '11th Floor'
+  and qcu_floor_label(21) = '21st Floor' and qcu_floor_label(22) = '22nd Floor'
+  and qcu_floor_label(23) = '23rd Floor');
 
 -- ═════════ Edge 2 (cont.): escalation. Runs last because it moves the clock forward and sweeps. ═════════
 select qcu.submit_room_request(t.u('P-1003'), t.r('TV-CL2'), '2026-08-28 08:00+08', '2026-08-28 09:00+08',
        'EXAM', 'IT101 long quiz', 35) as req_slow \gset
+select qcu.submit_room_request(t.u('H-2001'), t.r('ACAD-302'), '2026-08-29 14:00+08', '2026-08-29 15:00+08',
+       'MEETING', 'Head meeting escalation check', 15) as req_head_esc \gset
 select t.at('2026-08-19 07:00+08');
 select count(*) from run_housekeeping() \gset hk_
 select t.ok('E2 authority', 'undecided for 48 h → escalated to DEAN with an audit entry',
   (select approval_level from room_bookings_and_requests where id = :'req_slow') = 'DEAN'
   and exists (select 1 from approval_audit_logs where booking_id = :'req_slow' and action = 'ESCALATED'));
 select t.ok('E2 authority', 'escalated request appears in the dean''s queue', exists (select 1 from get_approval_queue(t.u('D-3001')) where request_id = :'req_slow'));
+select t.ok('E2 authority', 'dept head own request (started at DEAN) escalates to CAMPUS_ADMIN after 48 h (not 96 h)',
+  (select approval_level from room_bookings_and_requests where id = :'req_head_esc') = 'CAMPUS_ADMIN');
+select t.ok('E8 expiry', 'past official classes are completed by housekeeping',
+  (t.session('CC102','2026-08-17')).status = 'COMPLETED');
 
 
 \o

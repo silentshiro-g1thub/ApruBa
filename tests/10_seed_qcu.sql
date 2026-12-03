@@ -1,6 +1,6 @@
 -- Sample QCU data for the test suite. People and room codes are fictional placeholders;
 -- replace with the real registrar/facilities exports.
-set search_path = qcu, public;
+set search_path = qcu, extensions, public;
 \set QUIET on
 set client_min_messages = warning;
 
@@ -27,10 +27,10 @@ select co.id, d.code, d.name
        d(college, code, name) join colleges co on co.code = d.college;
 
 create schema t;
-create function t.campus(c text) returns uuid language sql as $$ select id from qcu.campuses where code = c::qcu.campus_code $$;
-create function t.dept(c text)   returns uuid language sql as $$ select id from qcu.departments where code = c $$;
-create function t.bldg(campus text, c text) returns uuid language sql as
-  $$ select id from qcu.buildings where code = c and campus_id = t.campus(campus) $$;
+create function t.campus(p_code text) returns uuid language sql as $$ select id from qcu.campuses where code = p_code::qcu.campus_code $$;
+create function t.dept(p_code text)   returns uuid language sql as $$ select id from qcu.departments where code = p_code $$;
+create function t.bldg(p_campus text, p_code text) returns uuid language sql as
+  $$ select id from qcu.buildings where code = p_code and campus_id = t.campus(p_campus) $$;
 
 insert into users (employee_no, full_name, email, role, department_id, college_id, campus_id) values
   ('P-1001','Prof. Juan Dela Cruz',   'jdelacruz@qcu.test', 'PROFESSOR',   t.dept('CS'),   null, t.campus('SAN_BARTOLOME')),
@@ -45,25 +45,25 @@ insert into users (employee_no, full_name, email, role, department_id, college_i
   ('F-5001','Mr. Ben Aquino',         'baquino@qcu.test',   'FACILITIES',  null,           null, t.campus('SAN_BARTOLOME')),
   ('R-6001','Registrar Office',       'registrar@qcu.test', 'REGISTRAR',   null,           null, null);
 
-create function t.u(emp text) returns uuid language sql as $$ select id from qcu.users where employee_no = emp $$;
+create function t.u(p_emp text) returns uuid language sql as $$ select id from qcu.users where employee_no = p_emp $$;
 
-insert into rooms (building_id, campus_id, room_code, floor, room_type, capacity, equipment, broken_equipment,
+insert into rooms (building_id, campus_id, room_code, floor, floor_label, room_type, capacity, equipment, broken_equipment,
                    managing_department_id, requires_campus_admin_approval, is_accessible) values
-  (t.bldg('SAN_BARTOLOME','ACAD'),    t.campus('SAN_BARTOLOME'), 'ACAD-301', 3, 'LECTURE',      45, '{projector,whiteboard,aircon}', '{}', null, false, false),
-  (t.bldg('SAN_BARTOLOME','ACAD'),    t.campus('SAN_BARTOLOME'), 'ACAD-302', 3, 'LECTURE',      45, '{whiteboard,electric_fans}',    '{}', null, false, false),
-  (t.bldg('SAN_BARTOLOME','TECHVOC'), t.campus('SAN_BARTOLOME'), 'TV-CL1',   2, 'COMPUTER_LAB', 40, '{desktop_pcs,aircon,smart_tv,whiteboard}', '{}', t.dept('CS'), false, true),
-  (t.bldg('SAN_BARTOLOME','TECHVOC'), t.campus('SAN_BARTOLOME'), 'TV-CL2',   2, 'COMPUTER_LAB', 40, '{desktop_pcs,aircon,projector}', '{}', t.dept('IT'), false, true),
-  (t.bldg('SAN_BARTOLOME','ADMIN'),   t.campus('SAN_BARTOLOME'), 'ADM-AVR',  1, 'AVR',         250, '{projector,sound_system,microphone,aircon}', '{}', null, true, true),
-  (t.bldg('SAN_BARTOLOME','YELLOW'),  t.campus('SAN_BARTOLOME'), 'YB-205',   2, 'LECTURE',      50, '{projector,whiteboard}', '{projector}', null, false, false),
-  (t.bldg('BATASAN','ACAD'),          t.campus('BATASAN'),       'BAT-101',  1, 'LECTURE',      40, '{whiteboard,aircon}', '{}', null, false, true);
+  (t.bldg('SAN_BARTOLOME','ACAD'),    t.campus('SAN_BARTOLOME'), 'ACAD-301', 3, qcu_floor_label(3), 'LECTURE',      45, '{projector,whiteboard,aircon}', '{}', null, false, false),
+  (t.bldg('SAN_BARTOLOME','ACAD'),    t.campus('SAN_BARTOLOME'), 'ACAD-302', 3, qcu_floor_label(3), 'LECTURE',      45, '{whiteboard,electric_fans}',    '{}', null, false, false),
+  (t.bldg('SAN_BARTOLOME','TECHVOC'), t.campus('SAN_BARTOLOME'), 'TV-CL1',   2, qcu_floor_label(2), 'COMPUTER_LAB', 40, '{desktop_pcs,aircon,smart_tv,whiteboard}', '{}', t.dept('CS'), false, true),
+  (t.bldg('SAN_BARTOLOME','TECHVOC'), t.campus('SAN_BARTOLOME'), 'TV-CL2',   2, qcu_floor_label(2), 'COMPUTER_LAB', 40, '{desktop_pcs,aircon,projector}', '{}', t.dept('IT'), false, true),
+  (t.bldg('SAN_BARTOLOME','ADMIN'),   t.campus('SAN_BARTOLOME'), 'ADM-AVR',  1, qcu_floor_label(1), 'AVR',         250, '{projector,sound_system,microphone,aircon}', '{}', null, true, true),
+  (t.bldg('SAN_BARTOLOME','YELLOW'),  t.campus('SAN_BARTOLOME'), 'YB-205',   2, qcu_floor_label(2), 'LECTURE',      50, '{projector,whiteboard}', '{projector}', null, false, false),
+  (t.bldg('BATASAN','ACAD'),          t.campus('BATASAN'),       'BAT-101',  1, qcu_floor_label(1), 'LECTURE',      40, '{whiteboard,aircon}', '{}', null, false, true);
 
-create function t.r(code text) returns uuid language sql as $$ select id from qcu.rooms where room_code = code $$;
+create function t.r(p_code text) returns uuid language sql as $$ select id from qcu.rooms where room_code = p_code $$;
 
 insert into academic_terms (code, name, starts_on, ends_on)
 values ('2026-2027-1', '1st Semester AY 2026–2027', '2026-08-10', '2026-12-19');
 
--- Registrar master schedule (days: 1 Mon … 6 Sat). Inserting triggers session generation.
-select set_config('qcu.context', 'REGISTRAR_SYNC', false);
+-- Registrar master schedule (days: 1 Mon … 6 Sat). Inserting triggers session generation
+-- via trg_schedule_changed -> sync_class_sessions() (no manual qcu.context needed).
 insert into recurring_class_schedules (term_id, mis_ref, subject_code, subject_title, section, professor_id, campus_id,
                                        room_id, days, start_time, end_time, starts_on, ends_on)
 select (select id from academic_terms), x.ref, x.subj, x.title, x.sec, t.u(x.prof), t.campus('SAN_BARTOLOME'),
@@ -75,4 +75,3 @@ select (select id from academic_terms), x.ref, x.subj, x.title, x.sec, t.u(x.pro
     ('MIS-0004','IT101','Introduction to IT',               'SBIT-1A','P-1003','TV-CL2',   '{3,6}','13:00','16:00'),
     ('MIS-0005','GEE1', 'Gender and Society',               'SBCS-1C','P-1004', null,      '{3}',  '10:00','13:00')
   ) x(ref, subj, title, sec, prof, room, days, st, et);
-select set_config('qcu.context', '', false);

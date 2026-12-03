@@ -1,6 +1,17 @@
 -- =====================================================================================
 -- QCU New Academic Building: real room list (from the team, 3 Dec 2026).
--- Safe to re-run: existing rooms are updated, not duplicated.
+-- Safe to re-run: existing rooms are updated atomically via ON CONFLICT, not duplicated.
+--
+-- RE-RUN SEMANTICS:
+--   • Existing rooms matched by (building_id, lower(room_code)) where deleted_at is null.
+--   • Verified capacities (capacity_verified = true) and non-empty equipment lists filled in
+--     by Facilities are preserved on re-run; placeholder capacities and empty equipment lists
+--     receive updates from this script.
+--   • Flipping a room to is_requestable = false (e.g. converting to a service room) fires
+--     trg_room_retired, displacing future approved requests and rejecting pending ones.
+--   • Renaming a room_code or removing a row from this script requires an explicit migration
+--     (UPDATE rooms SET room_code = ... or SET deleted_at = now()); otherwise the old code
+--     remains active to avoid accidental deletion of rooms added outside this script.
 --
 -- ASSUMPTIONS TO CONFIRM WITH FACILITIES (search for "VERIFY"):
 --   • Campus: San Bartolome.
@@ -13,14 +24,14 @@
 --   • Lab ownership (which department head approves Com Lab / Robotics / ME / EE) is unset,
 --     so requests go to the requester's own department head until managing_department_id is set.
 -- =====================================================================================
-set search_path = qcu, public;
+set search_path = qcu, extensions, public;
 
 insert into campuses (code, name) values ('SAN_BARTOLOME', 'QCU San Bartolome Campus')
 on conflict (code) do nothing;
 
 insert into buildings (campus_id, code, name, floor_count)
 select id, 'NAB', 'New Academic Building', 7 from campuses where code = 'SAN_BARTOLOME'
-  and not exists (select 1 from buildings b where b.code = 'NAB' and b.campus_id = campuses.id and b.deleted_at is null);
+on conflict (campus_id, lower(code)) where deleted_at is null do nothing;
 
 with b as (select b.id, b.campus_id from buildings b join campuses c on c.id = b.campus_id
             where b.code = 'NAB' and c.code = 'SAN_BARTOLOME' and b.deleted_at is null),
@@ -73,21 +84,20 @@ src (room_code, display_name, floor, room_type, capacity, equipment, requestable
   ('IL704A', 'Lecture Room', 7, 'LECTURE', 45, '{}', true, false),
   ('IL705A', 'Lecture Room', 7, 'LECTURE', 45, '{}', true, false),
   ('IL706A', 'Lecture Room', 7, 'LECTURE', 45, '{}', true, false)
-),
-upd as (
-  update rooms r
-     set display_name = s.display_name, floor = s.floor, room_type = s.room_type::room_type,
-         is_requestable = s.requestable, requires_campus_admin_approval = s.needs_admin,
-         floor_label = case s.floor when 1 then 'Ground Floor' when 2 then '2nd Floor' when 3 then '3rd Floor'
-                                    else s.floor || 'th Floor' end
-    from src s, b
-   where r.building_id = b.id and lower(r.room_code) = lower(s.room_code) and r.deleted_at is null
-  returning r.room_code
 )
 insert into rooms (building_id, campus_id, room_code, display_name, floor, floor_label, room_type, capacity,
                    capacity_verified, equipment, is_requestable, requires_campus_admin_approval)
 select b.id, b.campus_id, s.room_code, s.display_name, s.floor,
-       case s.floor when 1 then 'Ground Floor' when 2 then '2nd Floor' when 3 then '3rd Floor' else s.floor || 'th Floor' end,
+       qcu.qcu_floor_label(s.floor),
        s.room_type::room_type, s.capacity, false, s.equipment, s.requestable, s.needs_admin
   from src s cross join b
- where not exists (select 1 from rooms r where r.building_id = b.id and lower(r.room_code) = lower(s.room_code) and r.deleted_at is null);
+on conflict (building_id, lower(room_code)) where deleted_at is null do update
+   set room_code                      = excluded.room_code,
+       display_name                   = excluded.display_name,
+       floor                          = excluded.floor,
+       floor_label                    = excluded.floor_label,
+       room_type                      = excluded.room_type,
+       capacity                       = case when rooms.capacity_verified then rooms.capacity else excluded.capacity end,
+       equipment                      = case when cardinality(rooms.equipment) > 0 then rooms.equipment else excluded.equipment end,
+       is_requestable                 = excluded.is_requestable,
+       requires_campus_admin_approval = excluded.requires_campus_admin_approval;
